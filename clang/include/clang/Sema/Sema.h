@@ -6282,6 +6282,19 @@ public:
   bool CheckOverridingFunctionReturnType(const CXXMethodDecl *New,
                                          const CXXMethodDecl *Old);
 
+  /// Functions written `auto ... override` whose return type was taken from the
+  /// overridden function (P????). Each such function's `return` statements must
+  /// already yield exactly that type (checked in BuildReturnStmt), with no
+  /// implicit conversion. Keyed by canonical declaration.
+  llvm::SmallPtrSet<const FunctionDecl *, 8> DeducedVirtualOverrideReturns;
+
+  /// If \p MD is declared with the bare `auto` placeholder and `override`, fix its
+  /// return type to that of the function it overrides (P????). Diagnoses the
+  /// non-feature placeholder/override combinations ("cannot be virtual") and
+  /// disagreeing multiple bases. Called once the override relationship and the
+  /// `override` virt-specifier are both known.
+  void ActOnDeducedAutoOverrideReturnType(CXXMethodDecl *MD);
+
   // Check that the overriding method has no explicit object parameter.
   bool CheckExplicitObjectOverride(CXXMethodDecl *New,
                                    const CXXMethodDecl *Old);

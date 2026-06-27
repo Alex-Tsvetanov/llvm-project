@@ -4042,6 +4042,27 @@ StmtResult Sema::BuildReturnStmt(SourceLocation ReturnLoc, Expr *RetValExp,
     }
   }
 
+  // P????: in a function whose return type was deduced from the function it
+  // overrides (`auto ... override`), each `return` operand must already yield
+  // exactly that type; the abbreviation never performs an implicit conversion.
+  if (RetValExp && getLangOpts().CPlusPlus26) {
+    const FunctionDecl *CurFD = getCurFunctionDecl();
+    if (CurFD &&
+        DeducedVirtualOverrideReturns.count(CurFD->getCanonicalDecl())) {
+      QualType Deduced;
+      TypeSourceInfo *AutoTSI = Context.getTrivialTypeSourceInfo(
+          Context.getAutoDeductType(), RetValExp->getExprLoc());
+      TemplateDeductionInfo Info(RetValExp->getExprLoc());
+      if (DeduceAutoType(AutoTSI->getTypeLoc(), RetValExp, Deduced, Info) ==
+              TemplateDeductionResult::Success &&
+          !Context.hasSameType(Deduced, FnRetType)) {
+        Diag(RetValExp->getExprLoc(), diag::err_auto_override_return_mismatch)
+            << Deduced << FnRetType;
+        return StmtError();
+      }
+    }
+  }
+
   // C++1z: discarded return statements are not considered when deducing a
   // return type.
   if (ExprEvalContexts.back().isDiscardedStatementContext() &&

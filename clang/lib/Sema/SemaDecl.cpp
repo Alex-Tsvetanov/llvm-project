@@ -4078,6 +4078,42 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
     OldQType = Context.getCanonicalType(Old->getType());
     NewQType = Context.getCanonicalType(New->getType());
 
+    // P????: an overriding function may mix the bare `auto` placeholder and the
+    // written-out (overridden) return type across its declarations; the placeholder
+    // denotes the type fixed by the overridden function. Reconcile the two spellings
+    // here rather than rejecting per [dcl.spec.auto] (relaxed for overriders), and
+    // diagnose only a written-out type that actually disagrees.
+    bool AutoOverrideReconciled = false;
+    if (getLangOpts().CPlusPlus26) {
+      const auto *OldM = dyn_cast<CXXMethodDecl>(Old);
+      if (OldM && OldM->size_overridden_methods() != 0) {
+        QualType T = Old->getReturnType(); // the type fixed by the override
+        QualType NewDeclRet = New->getDeclaredReturnType();
+        if (!T->isUndeducedType() && !T->isDependentType()) {
+          if (NewDeclRet->isUndeducedAutoType()) {
+            // This declaration spells `auto`: it denotes the overridden type T.
+            if (const auto *NewFPT = New->getType()->getAs<FunctionProtoType>()) {
+              New->setType(Context.getFunctionType(
+                  T, NewFPT->getParamTypes(), NewFPT->getExtProtoInfo()));
+              NewQType = Context.getCanonicalType(New->getType());
+              DeducedVirtualOverrideReturns.insert(New);
+              DeducedVirtualOverrideReturns.insert(New->getCanonicalDecl());
+              AutoOverrideReconciled = true;
+            }
+          } else if (!Context.hasSameType(NewDeclRet, T)) {
+            // A written-out return type that disagrees with the overridden type.
+            Diag(New->getLocation(), diag::err_auto_override_return_mismatch)
+                << NewDeclRet << T;
+            Diag(OldLocation, PrevDiag) << Old << Old->getType()
+                                        << Old->getReturnTypeSourceRange();
+            return true;
+          } else {
+            AutoOverrideReconciled = true; // written-out type equals T: accepted.
+          }
+        }
+      }
+    }
+
     // Go back to the type source info to compare the declared return types,
     // per C++1y [dcl.type.auto]p13:
     //   Redeclarations or specializations of a function or function template
@@ -4085,7 +4121,8 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
     //   use that placeholder, not a deduced type.
     QualType OldDeclaredReturnType = Old->getDeclaredReturnType();
     QualType NewDeclaredReturnType = New->getDeclaredReturnType();
-    if (!Context.hasSameType(OldDeclaredReturnType, NewDeclaredReturnType) &&
+    if (!AutoOverrideReconciled &&
+        !Context.hasSameType(OldDeclaredReturnType, NewDeclaredReturnType) &&
         canFullyTypeCheckRedeclaration(New, Old, NewDeclaredReturnType,
                                        OldDeclaredReturnType)) {
       QualType ResQT;

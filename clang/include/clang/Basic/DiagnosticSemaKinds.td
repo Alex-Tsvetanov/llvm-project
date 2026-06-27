@@ -2853,6 +2853,12 @@ def err_auto_fn_return_init_list : Error<
   "cannot deduce return type from initializer list">;
 def err_auto_fn_virtual : Error<
   "function with deduced return type cannot be virtual">;
+// P????: deduced return type for overriding functions via 'auto'.
+def err_auto_override_return_mismatch : Error<
+  "returned type %0 does not match the return type %1 of the overridden function">;
+def err_auto_override_ambiguous_return : Error<
+  "%0 overrides functions with different return types %1 and %2, so the deduced "
+  "'auto' return type does not match a unique type">;
 def warn_cxx11_compat_deduced_return_type : Warning<
   "return type deduction is incompatible with C++ standards before C++14">,
   InGroup<CXXPre14Compat>, DefaultIgnore;

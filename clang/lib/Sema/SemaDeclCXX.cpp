@@ -3265,6 +3265,66 @@ bool Sema::ActOnAccessSpecifier(AccessSpecifier Access, SourceLocation ASLoc,
   return ProcessAccessDeclAttributeList(ASDecl, Attrs);
 }
 
+void Sema::ActOnDeducedAutoOverrideReturnType(CXXMethodDecl *MD) {
+  // Feature is C++26-only; older standards keep today's behaviour (the bare
+  // `auto`/`override` combination is diagnosed by CheckOverridingFunctionReturnType).
+  if (!getLangOpts().CPlusPlus26 || !MD || MD->isInvalidDecl())
+    return;
+  const auto *FPT = MD->getType()->getAs<FunctionProtoType>();
+  if (!FPT)
+    return;
+  const AutoType *AT = FPT->getReturnType()->getAs<AutoType>();
+  if (!AT || !AT->isUndeducedAutoType())
+    return; // not a placeholder return type
+
+  // Only an overriding function adopts a return type from a base.
+  if (MD->size_overridden_methods() == 0)
+    return; // ordinary (non-virtual) deduced-return function: leave untouched
+
+  bool IsBareAuto =
+      AT->getKeyword() == AutoTypeKeyword::Auto && !AT->isConstrained();
+
+  // The feature is triggered only by the bare `auto` placeholder written with the
+  // `override` virt-specifier (which is already on MD at this point).
+  if (IsBareAuto && MD->hasAttr<OverrideAttr>()) {
+    QualType T, Other;
+    for (const CXXMethodDecl *Base : MD->overridden_methods()) {
+      QualType BT = Base->getReturnType();
+      if (T.isNull())
+        T = BT;
+      else if (!Context.hasSameType(T, BT)) {
+        Other = BT;
+        break;
+      }
+    }
+    if (!Other.isNull()) {
+      // Multiple inheritance: the overridden functions disagree on the return
+      // type, so there is no single type to adopt.
+      Diag(MD->getLocation(), diag::err_auto_override_ambiguous_return)
+          << MD->getDeclName() << T << Other;
+      MD->setInvalidDecl();
+      return;
+    }
+    if (T.isNull() || T->isUndeducedType() || T->isDependentType())
+      return; // overridden type not yet known (e.g. dependent base): leave to deduction
+
+    // Fix the return type to the overridden function's, exactly as if written out.
+    // Override checking and vtable layout then proceed as for any ordinary member.
+    MD->setType(
+        Context.getFunctionType(T, FPT->getParamTypes(), FPT->getExtProtoInfo()));
+    // Remember it so each `return` statement is checked against T with no implicit
+    // conversion (BuildReturnStmt).
+    DeducedVirtualOverrideReturns.insert(MD->getCanonicalDecl());
+    return;
+  }
+
+  // A virtual (overriding) function whose placeholder return type the feature does
+  // not cover: bare `auto` without `override`, or `decltype(auto)` / a constrained
+  // placeholder. The existing prohibition on a virtual deduced return type stands.
+  Diag(MD->getLocation(), diag::err_auto_fn_virtual);
+  MD->setInvalidDecl();
+}
+
 void Sema::CheckOverrideControl(NamedDecl *D) {
   if (D->isInvalidDecl())
     return;
@@ -3741,6 +3801,13 @@ Sema::ActOnCXXMemberDeclarator(Scope *S, AccessSpecifier AS, Declarator &D,
                                       VS.isFinalSpelledSealed()
                                           ? FinalAttr::Keyword_sealed
                                           : FinalAttr::Keyword_final));
+
+  // P????: a function declared with the bare `auto` placeholder and `override`
+  // takes its return type from the function it overrides. Both the override
+  // relationship (already resolved by AddOverriddenMethods while the member was
+  // built) and the `override` virt-specifier (applied just above) are known here.
+  if (auto *MD = dyn_cast_or_null<CXXMethodDecl>(Member))
+    ActOnDeducedAutoOverrideReturnType(MD);
 
   if (VS.getLastLocation().isValid()) {
     // Update the end location of a method that has a virt-specifiers.
@@ -18937,6 +19004,13 @@ bool Sema::CheckOverridingFunctionReturnType(const CXXMethodDecl *New,
                                              const CXXMethodDecl *Old) {
   QualType NewTy = New->getType()->castAs<FunctionType>()->getReturnType();
   QualType OldTy = Old->getType()->castAs<FunctionType>()->getReturnType();
+
+  // P????: if the overriding function's declared return type is still the bare
+  // `auto` placeholder, do not diagnose a "different return type" here: the type
+  // is fixed to the overridden function's in ActOnDeducedAutoOverrideReturnType,
+  // which runs once the `override` virt-specifier is known.
+  if (getLangOpts().CPlusPlus26 && NewTy->isUndeducedAutoType())
+    return false;
 
   if (Context.hasSameType(NewTy, OldTy) ||
       NewTy->isDependentType() || OldTy->isDependentType())
